@@ -1,0 +1,64 @@
+name: Live acceptance
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/live-test.yml'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install playwright
+      - run: npx playwright install --with-deps chromium
+      - name: Live browser and API checks
+        env:
+          ADMIN_PASSWORD: ${{ secrets.TASKFLOW_ADMIN_PASSWORD }}
+          USER_PASSWORD: ${{ secrets.TASKFLOW_USER_PASSWORD }}
+        run: |
+          cat > test.cjs <<'EOF'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          const base='https://laravel-api-production-32c05ab7.up.railway.app/api';
+          async function req(path,method='GET',token='',body){
+            const r=await fetch(base+path,{method,headers:{Accept:'application/json','Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});
+            console.log(method,path,r.status);
+            return {status:r.status,json:await r.json()};
+          }
+          (async()=>{
+            const browser=await chromium.launch();
+            try{
+              const page=await browser.newPage();
+              await page.goto('https://ascenciatest.vikramsuwasiya.com/');
+              await page.locator('input[type=email]').waitFor();
+              await page.screenshot({path:'login.png'});
+              console.log('PASS frontend login screen');
+              assert(process.env.ADMIN_PASSWORD&&process.env.USER_PASSWORD,'Configure demo account secrets before authenticated tests');
+              const a=await req('/login','POST','',{email:'admin@taskflow.test',password:process.env.ADMIN_PASSWORD});
+              assert.equal(a.status,200);
+              const u=await req('/login','POST','',{email:'user@taskflow.test',password:process.env.USER_PASSWORD});
+              assert.equal(u.status,200);
+              const at=a.json.data.token,ut=u.json.data.token;
+              assert.equal((await req('/projects','GET',at)).status,200);
+              assert.equal((await req('/tasks','GET',ut)).status,200);
+              assert.equal((await req('/users','GET',ut)).status,403);
+              await page.locator('input[type=email]').fill('admin@taskflow.test');
+              await page.locator('input[type=password]').fill(process.env.ADMIN_PASSWORD);
+              await page.locator('button[type=submit],form button').first().click();
+              await page.getByText('Sign out',{exact:true}).waitFor();
+              await page.screenshot({path:'dashboard.png'});
+              console.log('PASS browser admin login');
+            }finally{await browser.close();}
+          })().catch(e=>{console.error(e.message);process.exitCode=1});
+          EOF
+          node test.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-test-screenshots
+          path: '*.png'

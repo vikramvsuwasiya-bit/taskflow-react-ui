@@ -53,6 +53,38 @@ jobs:
               await page.getByText('Sign out',{exact:true}).waitFor();
               await page.screenshot({path:'dashboard.png'});
               console.log('PASS browser admin login');
+              const id=Date.now();
+              const future=new Date(Date.now()+86400000*3).toISOString().slice(0,10);
+              const past=new Date(Date.now()-86400000*3).toISOString().slice(0,10);
+              const check=(r,s,label)=>{assert.equal(r.status,s,label);console.log('PASS '+label);return r.json.data;};
+              let project;
+              try{
+                check(await req('/projects','POST',ut,{name:'Forbidden'}),403,'User cannot create projects');
+                project=check(await req('/projects','POST',at,{name:'QA '+id,description:'Temporary acceptance test'}),201,'Admin creates project');
+                check(await req('/projects/'+project.id,'PUT',at,{name:'QA updated '+id}),200,'Admin edits project');
+                const task=check(await req('/projects/'+project.id+'/tasks','POST',at,{title:'QA assigned '+id,description:'Test',priority:'HIGH',due_date:future,assigned_user_id:u.json.data.user.id}),201,'Admin assigns task');
+                const own=check(await req('/tasks','GET',ut),200,'User task list');
+                assert(own.some(t=>t.id===task.id));assert(own.every(t=>Number(t.assigned_user_id)===Number(u.json.data.user.id)));console.log('PASS assigned task visibility');
+                check(await req('/tasks/'+task.id+'/status','PATCH',ut,{status:'IN_PROGRESS'}),200,'User moves task to In Progress');
+                check(await req('/tasks/'+task.id+'/status','PATCH',ut,{status:'DONE'}),200,'User completes task');
+                const late=check(await req('/projects/'+project.id+'/tasks','POST',at,{title:'QA overdue '+id,priority:'MEDIUM',due_date:past,assigned_user_id:u.json.data.user.id}),201,'Create past-due task');
+                assert.equal(late.status,'OVERDUE');
+                check(await req('/tasks/'+late.id+'/status','PATCH',ut,{status:'IN_PROGRESS'}),422,'User cannot reopen overdue');
+                check(await req('/tasks/'+late.id+'/status','PATCH',ut,{status:'CLOSED'}),422,'User cannot close overdue');
+                check(await req('/tasks/'+late.id+'/status','PATCH',at,{status:'IN_PROGRESS'}),422,'Admin cannot reopen overdue');
+                const closed=check(await req('/tasks/'+late.id+'/status','PATCH',at,{status:'CLOSED'}),200,'Admin closes overdue');
+                assert.equal(closed.status,'CLOSED');
+                const reg=check(await req('/register','POST','',{name:'QA Test',email:'qa-'+id+'@example.com',password:require('node:crypto').randomBytes(18).toString('hex')}),201,'New user registration');
+                assert.equal(reg.user.role,'USER');
+                check(await req('/logout','POST',reg.token),200,'New user logout');
+                await page.reload();
+                await page.getByText('QA updated '+id,{exact:true}).first().waitFor();
+                await page.screenshot({path:'acceptance-dashboard.png'});
+                console.log('PASS live dashboard shows API-created project');
+              }finally{
+                if(project)check(await req('/projects/'+project.id,'DELETE',at),200,'Remove temporary project');
+                await req('/logout','POST',at);await req('/logout','POST',ut);
+              }
             }finally{await browser.close();}
           })().catch(e=>{console.error(e.message);process.exitCode=1});
           EOF
